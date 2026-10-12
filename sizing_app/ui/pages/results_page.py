@@ -75,6 +75,13 @@ class ResultsPage(BasePage):
 
         extra_page = self.main.get_page("Extra")
         safety = extra_page.get_safety_margin()
+        # Проверим, что запасе корректный (0..1 после деления)
+        if not (0 <= safety <= 1):
+            messagebox.showerror(
+                "Ошибка",
+                "Коэффициент запаса должен быть числом от 0 до 100%."
+            )
+            return
         flow = params["flow"] * (1 + safety)
 
         selected_models = self.main.context.get("device_selection") or set()

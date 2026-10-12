@@ -1,186 +1,310 @@
-"""Страница «Жидкость» — выбор из БД + параметры трубы"""
+"""Страница «Результаты» — расчёт, таблица, AI-рекомендация"""
+import threading
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
+
 from sizing_app.ui import styles
 from sizing_app.ui.pages.base_page import BasePage
-from sizing_app.data.repositories import FluidRepository
+from sizing_app.data.repositories import DeviceRepository
+from sizing_app.core import sizing
 
 
-FLUID_FIELDS = [
-    ("Плотность (кг/м³):", "density"),
-    ("Вязкость (мПа·с):", "viscosity"),
-    ("Температура (°C):", "temperature"),
-    ("Давление (бар):", "pressure"),
-    ("Скорость звука (м/с):", "sound_speed"),
-    ("Проводимость (мкС/см):", "conductivity"),
-    ("Расход (м³/ч):", "flow_rate"),
-]
-
-PIPE_FIELDS = [
-    ("Наружный диаметр (мм):", "outer_dia"),
-    ("Материал трубы:", "pipe_material"),
-    ("Толщина стенки (мм):", "wall_thickness"),
-    ("Материал футеровки:", "liner_material"),
-    ("Толщина футеровки (мм):", "liner_thickness"),
-]
-
-PIPE_MATERIALS = ["Stainless steel", "Carbon steel", "PVC", "Copper", "none"]
-LINER_MATERIALS = ["none", "PTFE", "Rubber", "Ceramic"]
-
-# Значения по умолчанию для полей, которых нет в БД
-FLUID_DEFAULTS = {
-    "temperature": "20",
-    "pressure": "1",
-    "flow_rate": "10",
-}
-
-PIPE_DEFAULTS = {
-    "outer_dia": "100",
-    "pipe_material": "Stainless steel",
-    "wall_thickness": "1",
-    "liner_material": "none",
-    "liner_thickness": "0",
-}
-
-
-class FluidPage(BasePage):
+class ResultsPage(BasePage):
     def build(self):
-        self.fluid_repo = FluidRepository()
-        self.fluid_entries = {}
-        self.pipe_entries = {}
-        self.fluid_choice = tk.StringVar()
+        self.device_repo = DeviceRepository()
 
-        self.title("Параметры среды и трубопровода")
+        self.title("Результаты подбора")
 
-        wrapper = tk.Frame(self, bg=styles.BG)
-        wrapper.pack(fill="both", expand=True, padx=10, pady=10)
+        # ---------------- Кнопки управления ----------------
+        btn_frame = tk.Frame(self, bg=styles.BG)
+        btn_frame.pack(pady=5)
 
-        # Левая колонка — среда
-        left = tk.LabelFrame(wrapper, text="💧 Среда",
-                             padx=10, pady=10, bg=styles.BG,
-                             fg=styles.FG, font=styles.FONT_SUBTITLE)
-        left.pack(side="left", fill="both", expand=True, padx=5)
-        self._build_fluid(left)
+        tk.Button(btn_frame, text="🚀 Выполнить расчёт",
+                  command=self.calculate,
+                  font=styles.FONT_SUBTITLE,
+                  bg=styles.SUCCESS, fg="white", bd=0,
+                  padx=20, pady=5).pack(side="left", padx=8)
 
-        # Правая колонка — труба
-        right = tk.LabelFrame(wrapper, text="🔧 Трубопровод",
-                              padx=10, pady=10, bg=styles.BG,
-                              fg=styles.FG, font=styles.FONT_SUBTITLE)
-        right.pack(side="right", fill="both", expand=True, padx=5)
-        self._build_pipe(right)
+        tk.Button(btn_frame, text="🤖 AI-рекомендация",
+                  command=self._ai_recommend,
+                  font=styles.FONT_SUBTITLE,
+                  bg="#8e44ad", fg="white", bd=0,
+                  padx=20, pady=5).pack(side="left", padx=8)
 
-    def _build_fluid(self, parent):
-        tk.Label(parent, text="Вещество (из базы):",
-                 bg=styles.BG, fg=styles.FG).grid(row=0, column=0, sticky="w", pady=2)
+        tk.Button(btn_frame, text="🗑 Очистить",
+                  command=self._clear_table,
+                  bg=styles.DANGER, fg="white", bd=0,
+                  padx=15, pady=5).pack(side="left", padx=8)
 
-        fluid_names = [f.name for f in self.fluid_repo.get_all()]
-        self.fluid_combo = ttk.Combobox(parent, textvariable=self.fluid_choice,
-                                        values=fluid_names, width=28, state="readonly")
-        self.fluid_combo.grid(row=0, column=1, pady=2, padx=5)
-        self.fluid_combo.bind("<<ComboboxSelected>>", self._on_fluid_selected)
+        # ---------------- Таблица ----------------
+        columns = ("Модель", "Тип", "Совместимость", "Расход (м³/ч)", "Примечание")
+        self.tree = ttk.Treeview(self, columns=columns,
+                                 show="headings", height=15)
+        for col, w in zip(columns, (200, 130, 130, 130, 400)):
+            self.tree.heading(col, text=col)
+            self.tree.column(col, width=w, anchor="w")
+        self.tree.pack(pady=10, padx=20, fill="both", expand=True)
 
-        for i, (label, key) in enumerate(FLUID_FIELDS, start=1):
-            tk.Label(parent, text=label, bg=styles.BG, fg=styles.FG).grid(
-                row=i, column=0, sticky="w", pady=2)
-            e = tk.Entry(parent, width=15, relief="solid", bd=1, bg=styles.INPUT_BG)
-            if key in FLUID_DEFAULTS:
-                e.insert(0, FLUID_DEFAULTS[key])
-            e.grid(row=i, column=1, pady=2, padx=5)
-            self.fluid_entries[key] = e
+        self.tree.tag_configure("ok", foreground="#1e8449")
+        self.tree.tag_configure("limited", foreground="#b9770e")
+        self.tree.tag_configure("bad", foreground="#a93226")
 
-    def _build_pipe(self, parent):
-        for i, (label, key) in enumerate(PIPE_FIELDS):
-            tk.Label(parent, text=label, bg=styles.BG, fg=styles.FG).grid(
-                row=i, column=0, sticky="w", pady=2)
+        self.tree.bind("<Double-1>", self._show_device_details)
 
-            if key == "pipe_material":
-                w = ttk.Combobox(parent, values=PIPE_MATERIALS, width=18, state="readonly")
-                w.set(PIPE_DEFAULTS[key])
-            elif key == "liner_material":
-                w = ttk.Combobox(parent, values=LINER_MATERIALS, width=18, state="readonly")
-                w.set(PIPE_DEFAULTS[key])
-            else:
-                w = tk.Entry(parent, width=20, relief="solid", bd=1, bg=styles.INPUT_BG)
-                w.insert(0, PIPE_DEFAULTS.get(key, ""))
+        # ---------------- Итоговая строка ----------------
+        self.summary = tk.Label(self, text="", bg=styles.BG, fg=styles.MUTED,
+                                font=styles.FONT_BODY)
+        self.summary.pack(pady=5)
 
-            w.grid(row=i, column=1, pady=2, padx=5)
-            self.pipe_entries[key] = w
-
-    def _on_fluid_selected(self, _event=None):
-        name = self.fluid_choice.get()
-        fluid = self.fluid_repo.get_by_name(name)
-        if not fluid:
+    # ==================================================
+    # РАСЧЁТ
+    # ==================================================
+    def calculate(self):
+        # 1) Принцип выбран?
+        principle = self.main.context.get("principle") or ""
+        if not principle:
+            messagebox.showwarning(
+                "Не выбран принцип",
+                "Выберите принцип измерения на странице «Принцип»."
+            )
             return
-        # Заполняем поля из БД
-        self._set_entry("density", f"{fluid.density:g}")
-        self._set_entry("viscosity", f"{fluid.viscosity:g}")
-        self._set_entry("sound_speed", f"{fluid.sound_speed:g}")
-        self._set_entry("conductivity", f"{fluid.conductivity:g}")
-        self.main.context["fluid"] = fluid
 
-    def _set_entry(self, key, value):
-        e = self.fluid_entries[key]
-        e.delete(0, tk.END)
-        e.insert(0, value)
+        # 2) Параметры процесса
+        fluid_page = self.main.get_page("Fluid")
+        params = fluid_page.collect_process_params()
 
-    def _get_entry(self, key):
-        return self.fluid_entries[key].get()
+        if not params:
+            messagebox.showerror(
+                "Ошибка",
+                "Проверьте параметры на странице «Жидкость»:\n"
+                "все числовые поля должны содержать числа."
+            )
+            return
 
-    def _get_pipe(self, key):
-        w = self.pipe_entries[key]
-        return w.get()
+        # 2a) Физические проверки (из collect_process_params)
+        if "_errors" in params:
+            messagebox.showerror(
+                "Ошибка ввода",
+                "Исправьте:\n• " + "\n• ".join(params["_errors"])
+            )
+            return
 
-    # -------- сбор параметров для расчёта --------
-    def collect_process_params(self) -> dict:
+        # 3) Запас по расходу
+        extra_page = self.main.get_page("Extra")
         try:
-            return {
-                "flow": float(self._get_entry("flow_rate") or 0),
-                "temp": float(self._get_entry("temperature") or 0),
-                "pressure": float(self._get_entry("pressure") or 0),
-                "density": float(self._get_entry("density") or 0),
-                "viscosity": float(self._get_entry("viscosity") or 0),
-                "sound_speed": float(self._get_entry("sound_speed") or 0),
-                "conductivity": float(self._get_entry("conductivity") or 0),
-                "pipe_outer_mm": float(self._get_pipe("outer_dia") or 0),
-                "pipe_wall_mm": float(self._get_pipe("wall_thickness") or 0),
-            }
-        except ValueError:
-            return {}
+            safety = extra_page.get_safety_margin()
+        except Exception:
+            safety = 0.0
+        if not (0 <= safety <= 1):
+            messagebox.showerror(
+                "Ошибка",
+                "Коэффициент запаса должен быть числом от 0 до 100%."
+            )
+            return
 
-    # -------- для сохранения/загрузки --------
-    def get_data(self) -> dict:
-        return {
-            "fluid_choice": self.fluid_choice.get(),
-            "fluid": {k: e.get() for k, e in self.fluid_entries.items()},
-            "pipe": {k: e.get() for k, e in self.pipe_entries.items()},
-        }
+        flow_calc = params["flow"] * (1 + safety)
 
-    def set_data(self, data: dict):
-        data = data or {}
-        self.fluid_choice.set(data.get("fluid_choice", ""))
-        for k, v in data.get("fluid", {}).items():
-            if k in self.fluid_entries:
-                self.fluid_entries[k].delete(0, tk.END)
-                self.fluid_entries[k].insert(0, v)
-        for k, v in data.get("pipe", {}).items():
-            if k in self.pipe_entries:
-                w = self.pipe_entries[k]
-                if isinstance(w, ttk.Combobox):
-                    w.set(v)
-                else:
-                    w.delete(0, tk.END)
-                    w.insert(0, v)
+        # 4) Выбранные устройства
+        selected_models = self.main.context.get("device_selection") or set()
+        if not selected_models:
+            messagebox.showwarning(
+                "Не выбраны устройства",
+                "Отметьте хотя бы одну модель на странице «Устройства»."
+            )
+            return
 
-    def clear(self):
-        self.fluid_choice.set("")
-        for k, e in self.fluid_entries.items():
-            e.delete(0, tk.END)
-            if k in FLUID_DEFAULTS:
-                e.insert(0, FLUID_DEFAULTS[k])
-        for k, w in self.pipe_entries.items():
-            if isinstance(w, ttk.Combobox):
-                w.set(PIPE_DEFAULTS.get(k, ""))
+        # 5) Расчёт
+        self._clear_table()
+        results = []
+
+        for model in sorted(selected_models):
+            device = self.device_repo.get_by_model(model)
+            if not device:
+                continue
+
+            try:
+                status, msg = sizing.check_compatibility(
+                    device=device,
+                    flow=flow_calc,
+                    temp=params["temp"],
+                    pressure=params["pressure"],
+                    density=params["density"],
+                    viscosity=params["viscosity"],
+                    sound_speed=params["sound_speed"],
+                    conductivity=params["conductivity"],
+                    pipe_outer_mm=params["pipe_outer_mm"],
+                    pipe_wall_mm=params["pipe_wall_mm"],
+                )
+            except Exception as e:
+                status = sizing.STATUS_LIMITED
+                msg = f"Ошибка расчёта: {e}"
+
+            status_label = sizing.STATUS_LABEL.get(status, status)
+            tag = {
+                sizing.STATUS_OK: "ok",
+                sizing.STATUS_LIMITED: "limited",
+                sizing.STATUS_INCOMPATIBLE: "bad",
+            }.get(status, "")
+
+            self.tree.insert("", tk.END,
+                             values=(model, device.type, status_label,
+                                     f"{flow_calc:.2f}", msg),
+                             tags=(tag,))
+
+            results.append({
+                "device_model": model,
+                "device_type": device.type,
+                "device_id": device.id,
+                "status": status_label,
+                "message": msg,
+                "flow": flow_calc,
+                "temp": params["temp"],
+                "pressure": params["pressure"],
+            })
+
+        # 6) Сохраняем в контекст
+        self.main.context["sizing_results"] = results
+
+        # 7) Итог
+        n_ok = sum(1 for r in results if r["status"] == "Совместим")
+        n_lim = sum(1 for r in results if r["status"] == "Ограниченно")
+        n_bad = sum(1 for r in results if r["status"] == "Несовместим")
+        self.summary.config(
+            text=f"Всего: {len(results)} | "
+                 f"Совместимо: {n_ok} | "
+                 f"Ограниченно: {n_lim} | "
+                 f"Несовместимо: {n_bad}"
+        )
+
+    # ==================================================
+    # ОЧИСТКА
+    # ==================================================
+    def _clear_table(self):
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        self.summary.config(text="")
+        self.main.context["sizing_results"] = []
+
+    # ==================================================
+    # ДЕТАЛИ ПРИБОРА
+    # ==================================================
+    def _show_device_details(self, _event=None):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        model = self.tree.item(sel[0])["values"][0]
+        device = self.device_repo.get_by_model(model)
+        if not device:
+            return
+
+        win = tk.Toplevel(self)
+        win.title(f"Детали: {device.model}")
+        win.geometry("560x480")
+        win.configure(bg=styles.BG)
+
+        text = tk.Text(win, wrap="word", font=styles.FONT_MONO,
+                       bg=styles.INPUT_BG, fg=styles.FG, relief="flat")
+        text.pack(fill="both", expand=True, padx=10, pady=10)
+
+        info = [
+            f"Модель: {device.model}",
+            f"Тип: {device.type}",
+            f"Описание: {device.description}",
+            "",
+            f"Диапазон расхода: {device.min_flow:g} – {device.max_flow:g} м³/ч",
+            f"Температура: {device.min_temp:g} – {device.max_temp:g} °C",
+            f"Макс. давление: {device.max_pressure:g} бар",
+            f"Точность: {device.accuracy:g} %",
+        ]
+        if device.min_sound_speed is not None:
+            info.append(
+                f"Скорость звука: {device.min_sound_speed:g} – "
+                f"{device.max_sound_speed:g} м/с"
+            )
+        if device.min_conductivity is not None:
+            info.append(f"Мин. проводимость: {device.min_conductivity:g} мкС/см")
+        if device.min_reynolds is not None:
+            info.append(f"Мин. Re: {device.min_reynolds:g}")
+        if device.manufacturer:
+            info.append(f"Производитель: {device.manufacturer}")
+        if device.datasheet_url:
+            info.append(f"Даташит: {device.datasheet_url}")
+
+        text.insert("1.0", "\n".join(info))
+        text.config(state="disabled")
+
+    # ==================================================
+    # AI-РЕКОМЕНДАЦИЯ
+    # ==================================================
+    def _ai_recommend(self):
+        from sizing_app.services.ai_service import ai_service, SYSTEM_HELP
+
+        fluid_page = self.main.get_page("Fluid")
+        params = fluid_page.collect_process_params()
+
+        if not params or "_errors" in params:
+            messagebox.showerror(
+                "AI-подбор",
+                "Сначала заполните параметры на странице «Жидкость»."
+            )
+            return
+
+        fluid = self.main.context.get("fluid")
+        fluid_name = fluid.name if fluid else "—"
+        principle = self.main.context.get("principle") or "не выбран"
+
+        results = self.main.context.get("sizing_results") or []
+        if results:
+            results_text = "\n".join(
+                f"- {r['device_model']} ({r['device_type']}): "
+                f"{r['status']} — {r['message']}"
+                for r in results
+            )
+        else:
+            results_text = "Расчёт ещё не выполнен."
+
+        prompt = (
+            f"Проанализируй условия подбора расходомера.\n\n"
+            f"Вещество: {fluid_name}\n"
+            f"Плотность: {params['density']} кг/м³\n"
+            f"Вязкость: {params['viscosity']} мПа·с\n"
+            f"Температура: {params['temp']} °C\n"
+            f"Давление: {params['pressure']} бар\n"
+            f"Расход: {params['flow']} м³/ч\n"
+            f"Скорость звука: {params['sound_speed']} м/с\n"
+            f"Проводимость: {params['conductivity']} мкС/см\n"
+            f"Диаметр трубы (наруж.): {params['pipe_outer_mm']} мм, "
+            f"стенка {params['pipe_wall_mm']} мм\n"
+            f"Принцип: {principle}\n\n"
+            f"Результаты автоматического расчёта:\n{results_text}\n\n"
+            f"Дай:\n"
+            f"1. Какие принципы измерения подойдут и почему.\n"
+            f"2. Что стоит проверить дополнительно.\n"
+            f"3. Какой из выбранных приборов выглядит оптимально."
+        )
+
+        win = tk.Toplevel(self)
+        win.title("AI-рекомендация")
+        win.geometry("720x520")
+        win.configure(bg=styles.BG)
+
+        text = tk.Text(win, wrap="word", font=styles.FONT_BODY,
+                       bg=styles.INPUT_BG, fg=styles.FG)
+        text.pack(fill="both", expand=True, padx=10, pady=10)
+        text.insert("1.0", "Анализирую условия…")
+        text.config(state="disabled")
+
+        def on_done(success, answer):
+            text.config(state="normal")
+            text.delete("1.0", "end")
+            if success:
+                text.insert("1.0", answer)
             else:
-                w.delete(0, tk.END)
-                w.insert(0, PIPE_DEFAULTS.get(k, ""))
-        self.main.context["fluid"] = None
+                text.insert("1.0", "⚠ Ошибка:\n" + answer)
+            text.config(state="disabled")
+
+        def run():
+            ok, ans = ai_service.ask(prompt, system=SYSTEM_HELP)
+            self.after(0, lambda: on_done(ok, ans))
+
+        threading.Thread(target=run, daemon=True).start()
