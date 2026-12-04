@@ -1,16 +1,15 @@
 """
 Сервис ИИ-помощника. Сейчас поддерживает GigaChat.
-Позже можно добавить OpenRouter, Ollama — архитектура готова.
 """
+
+import queue
 import threading
-from typing import Callable, Optional
+import tkinter as tk
+from typing import Callable
 
 from sizing_app import config
 
 
-# ============================================================
-# ОБЁРТКА НАД GIGACHAT
-# ============================================================
 class AIService:
     """Единая точка входа для запросов к ИИ."""
 
@@ -21,46 +20,70 @@ class AIService:
         self._api_key = config.get("ai", "api_key", "") or ""
 
     # ---------------- ПРОВЕРКА ДОСТУПНОСТИ ----------------
+
     def is_configured(self) -> tuple[bool, str]:
-        """Проверяет, настроен ли ИИ. Возвращает (готовность, сообщение)."""
         if self._provider == "none":
-            return False, ("ИИ не настроен.\n"
-                           "Откройте config.ini и заполните секцию [ai].")
+            return False, (
+                "ИИ не настроен.\n"
+                "Откройте config.ini и заполните секцию [ai]."
+            )
+
         if self._provider == "gigachat":
             if not self._api_key.strip():
-                return False, ("Не задан api_key для GigaChat.\n"
-                               "Получите ключ на https://developers.sber.ru/portal/products/gigachat")
+                return False, (
+                    "Не задан [ai].api_key для GigaChat.\n"
+                    "Получите ключ: "
+                    "https://developers.sber.ru/portal/products/gigachat"
+                )
+            if "your_" in self._api_key.lower():
+                return False, (
+                    "В config.ini остался плейсхолдер в [ai].api_key "
+                    "из config.example.ini.\nВставьте реальный ключ."
+                )
             try:
                 import gigachat  # noqa: F401
             except ImportError:
-                return False, ("Библиотека gigachat не установлена.\n"
-                               "Выполните в командной строке:\n"
-                               "    pip install gigachat")
+                return False, (
+                    "Библиотека gigachat не установлена.\n"
+                    "Выполните:\n"
+                    "    pip install gigachat"
+                )
             return True, "GigaChat готов"
-        return False, f"Провайдер «{self._provider}» не поддерживается."
+
+        return False, (
+            f"Провайдер «{self._provider}» не поддерживается."
+        )
 
     # ---------------- ЛЕНИВАЯ ИНИЦИАЛИЗАЦИЯ КЛИЕНТА ----------------
+
     def _get_client(self):
         if self._client is not None:
             return self._client
 
         if self._provider == "gigachat":
             from gigachat import GigaChat
+
+            # ВНИМАНИЕ (ТЗ п. 7.6): verify_ssl_certs=False отключает
+            # проверку TLS. Это временное решение, пока не подключён
+            # корневой сертификат НУЦ Минцифры.
+            # TODO: положить russian_trusted_root_ca.pem в
+            # assets/certs и передать путь в verify_ssl_certs.
             self._client = GigaChat(
                 credentials=self._api_key,
                 model=self._model,
-                verify_ssl_certs=False,  # отключает проверку сертификата Минцифры
+                verify_ssl_certs=False,
                 timeout=30,
             )
             return self._client
 
-        raise RuntimeError(f"Провайдер «{self._provider}» не поддерживается")
+        raise RuntimeError(
+            f"Провайдер «{self._provider}» не поддерживается"
+        )
 
     # ---------------- ЗАПРОС ----------------
-    def ask(self, prompt: str, system: str = None) -> tuple[bool, str]:
-        """
-        Синхронный запрос. Возвращает (успех, ответ_или_ошибка).
-        """
+
+    def ask(self, prompt: str, system: str | None = None) -> tuple[bool, str]:
+        """Синхронный запрос. Возвращает (успех, ответ_или_ошибка)."""
         ok, msg = self.is_configured()
         if not ok:
             return False, msg
@@ -68,40 +91,90 @@ class AIService:
         try:
             client = self._get_client()
 
-            # Собираем сообщения
             messages = []
             if system:
                 messages.append({"role": "system", "content": system})
             messages.append({"role": "user", "content": prompt})
 
+            # temperature может быть введена с опечаткой — не падаем.
+            try:
+                temperature = float(
+                    config.get("ai", "temperature", "0.3")
+                )
+            except (TypeError, ValueError):
+                temperature = 0.3
+
             response = client.chat({
                 "messages": messages,
                 "max_tokens": config.get_int("ai", "max_tokens", 2048),
-                "temperature": float(config.get("ai", "temperature", "0.3")),
+                "temperature": temperature,
             })
 
-            # Извлекаем текст
             answer = response.choices[0].message.content
             return True, answer
         except Exception as e:
             return False, f"Ошибка ИИ: {e}"
 
-    def ask_async(self, prompt: str, system: str,
-                  callback: Callable[[bool, str], None]) -> None:
-        """
-        Асинхронный запрос: не блокирует интерфейс.
-        По завершении вызовет callback(успех, ответ) в главном потоке через root.after.
-        """
-        def worker():
-            ok, msg = self.ask(prompt, system)
-            callback(ok, msg)
+    def ask_async(
+        self,
+        prompt: str,
+        system: str | None,
+        callback: Callable[[bool, str], None],
+        root: tk.Misc | None = None,
+    ) -> None:
+        """Асинхронный запрос. callback вызывается в главном потоке Tkinter.
 
-        thread = threading.Thread(target=worker, daemon=True)
-        thread.start()
+        root — любой виджет Tkinter (обычно self в странице).
+        Если root не передан, callback будет вызван из рабочего потока —
+        это небезопасно для UI, режим сохранён для обратной совместимости.
+        """
+        if root is None:
+            def worker_legacy():
+                ok, msg = self.ask(prompt, system)
+                callback(ok, msg)
+            threading.Thread(
+                target=worker_legacy, daemon=True
+            ).start()
+            return
+
+        result_queue: "queue.Queue[tuple[bool, str]]" = queue.Queue()
+
+        def worker():
+            try:
+                ok, msg = self.ask(prompt, system)
+            except Exception as e:
+                ok, msg = False, f"Ошибка ИИ: {e}"
+            result_queue.put((ok, msg))
+
+        def poll():
+            try:
+                if not root.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            try:
+                ok, msg = result_queue.get_nowait()
+            except queue.Empty:
+                try:
+                    root.after(100, poll)
+                except tk.TclError:
+                    pass
+                return
+            try:
+                callback(ok, msg)
+            except tk.TclError:
+                # Виджет уже уничтожен — молча выходим.
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+        try:
+            root.after(100, poll)
+        except tk.TclError:
+            pass
 
 
 # ============================================================
-# СИСТЕМНЫЕ ПРОМПТЫ (профили ИИ)
+# СИСТЕМНЫЕ ПРОМПТЫ
 # ============================================================
 
 SYSTEM_HELP = """Ты — встроенный ИИ-помощник программы «Расчёт расходомеров».
@@ -125,6 +198,31 @@ SYSTEM_HELP = """Ты — встроенный ИИ-помощник прогр�
 Если пользователь спрашивает про конкретное поле или кнопку —
 объясни простыми словами, что туда вводить и зачем.
 Если не знаешь — так и скажи: «Уточните, пожалуйста, вопрос».
+"""
+
+SYSTEM_SIZING = """Ты — инженер-эксперт по промышленным расходомерам
+в программе «Расчёт расходомеров».
+
+ЗАДАЧА:
+Объяснить пользователю результаты подбора, которые уже рассчитаны
+программой. Ты НЕ выполняешь собственных инженерных расчётов
+и НЕ меняешь статусы приборов — только интерпретируешь их.
+
+ЧТО ОБЪЯСНЯТЬ:
+• почему прибор подходит, подходит ограниченно или не подходит;
+• в чём смысл каждого выявленного ограничения;
+• на что обратить внимание при монтаже и эксплуатации;
+• какие параметры не удалось проверить и почему это важно.
+
+ПРАВИЛА:
+1. Опирайся только на данные из «ТЕКУЩЕГО СОСТОЯНИЯ» и результатов,
+   которые передал пользователь. Не выдумывай характеристики приборов.
+2. Не подменяй расчётное ядро: если данных нет — так и скажи
+   («в каталоге не задан порог проводимости — проверка неполная»).
+3. Отвечай на русском языке, кратко и по делу.
+4. Не используй markdown-таблицы.
+5. Если результатов ещё нет — предложи сначала выполнить расчёт
+   на странице «Результаты».
 """
 
 
