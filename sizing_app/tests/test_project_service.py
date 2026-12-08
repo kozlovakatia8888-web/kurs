@@ -1,8 +1,7 @@
 """Блочные тесты сохранения/загрузки проектов (ТЗ п. 6.3)."""
-import pytest
 from unittest.mock import MagicMock
 from sizing_app.services.project_service import (
-    save_current_project, load_project, save_as_new,
+    save_current_project, load_project,
 )
 
 
@@ -31,9 +30,13 @@ def test_save_new_project(mocker):
         "sizing_app.services.project_service.ProjectRepository"
     )
     mock_repo.return_value.save.return_value = 42
+    
+    # Мокаем остальные репозитории, чтобы тест не лез в реальную БД
+    mocker.patch("sizing_app.services.project_service.ResultRepository")
+    mocker.patch("sizing_app.services.project_service.DeviceRepository")
 
     ok, msg = save_current_project(main)
-    assert ok is True
+    assert ok is True, f"Вернулась ошибка: {msg}"
     assert "создан" in msg
     assert main.context["project_id"] == 42
 
@@ -47,9 +50,12 @@ def test_save_existing_project_keeps_created_at(mocker):
     )
     mock_repo.return_value.get_by_id.return_value.created_at = "2023-01-01T12:00:00"
     mock_repo.return_value.save.return_value = 42
+    
+    mocker.patch("sizing_app.services.project_service.ResultRepository")
+    mocker.patch("sizing_app.services.project_service.DeviceRepository")
 
     ok, msg = save_current_project(main)
-    assert ok is True
+    assert ok is True, f"Вернулась ошибка: {msg}"
     assert "обновлён" in msg
 
     saved_project = mock_repo.return_value.save.call_args[0][0]
@@ -73,5 +79,5 @@ def test_load_project_sets_context(mocker):
     mock_res_repo.return_value.get_by_project.return_value = []
 
     ok, msg = load_project(main, 42)
-    assert ok is True
+    assert ok is True, f"Вернулась ошибка: {msg}"
     assert main.context["project_id"] == 42
