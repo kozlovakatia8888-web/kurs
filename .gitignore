@@ -1,0 +1,27 @@
+# Виртуальные окружения
+.venv/
+venv/
+env/
+
+# Кэш Python и pytest
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Бэкапы и старые версии
+sizing_app_backup/
+
+# Временные и выходные файлы
+*.pdf
+*.csv
+*.json
+!requirements.txt  # если он в JSON формате не нужен, оставьте только нужные
+sizing.db
+*.db-wal
+*.db-shm
+
+# Личные настройки IDE
+.idea/
+.vscode/
