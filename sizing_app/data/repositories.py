@@ -368,7 +368,7 @@ class ProjectRepository:
         """
         from datetime import datetime
         data_json = json.dumps(project.data, ensure_ascii=False)
-        now = datetime.now().isoformat(timespec="seconds")
+        now = datetime.now().isoformat()
 
         if project.id is None:
             with self.conn:

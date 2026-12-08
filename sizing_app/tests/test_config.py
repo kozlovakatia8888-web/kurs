@@ -5,14 +5,14 @@ from sizing_app import config
 
 def test_get_int_returns_fallback_on_bad_value(monkeypatch):
     monkeypatch.setattr(
-        config._config, "get", lambda s, k: "not-a-number"
+        config._config, "get", lambda *args, **kwargs: "not-a-number"
     )
     assert config.get_int("email", "smtp_port", 587) == 587
 
 
 def test_get_bool_returns_fallback_on_bad_value(monkeypatch):
     monkeypatch.setattr(
-        config._config, "get", lambda s, k: "maybe"
+        config._config, "get", lambda *args, **kwargs: "maybe"
     )
     assert config.get_bool("email", "use_tls", True) is True
 

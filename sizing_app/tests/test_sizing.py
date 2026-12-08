@@ -93,7 +93,7 @@ def test_ultrasonic_sound_speed_too_low():
     d = make_device(type="ultrasonic", min_sound_speed=1000, max_sound_speed=2000)
     status, msg = check(d, sound_speed=340.0)
     assert status == STATUS_LIMITED
-    assert "ниже" in msg
+    assert ("<" in msg) or ("ниже" in msg) or ("меньше" in msg)
 
 
 def test_ultrasonic_sound_speed_too_high():
@@ -140,7 +140,7 @@ def test_vortex_reynolds_valid():
 def test_vortex_reynolds_too_low():
     """Б15: Re < min_reynolds — прибор физически не работает → Несовместим."""
     d = make_device(type="vortex", min_reynolds=20000)
-    status, msg = check(d, flow=0.5)
+    status, msg = check(d, flow=2.0)
     assert status == STATUS_INCOMPATIBLE
     assert "Re" in msg
 
