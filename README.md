@@ -1,11 +1,15 @@
+[![Python Version](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
+[![Tests](https://github.com/kozlovakatia8888-web/kurs/actions/workflows/tests.yml/badge.svg)](https://github.com/kozlovakatia8888-web/kurs/actions/workflows/tests.yml)
+[![codecov](https://codecov.io/gh/kozlovakatia8888-web/kurs/branch/main/graph/badge.svg)](https://codecov.io/gh/kozlovakatia8888-web/kurs)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
 # Расчёт расходомеров
 
 Десктопное приложение на Python для автоматизации подбора промышленных расходомеров по параметрам технологического процесса.
 
 Программа помогает инженеру задать характеристики рабочей среды и трубопровода, проверить приборы по заданным условиям и получить сводку результатов подбора.
 
-![Build Status](https://github.com/kozlovakatia8888-web/sizing-app/actions/workflows/tests.yml/badge.svg)
-![Python version](https://img.shields.io/badge/python-3.11+-blue)
+
 
 ## Возможности
 
