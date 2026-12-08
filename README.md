@@ -1,5 +1,5 @@
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
-[![Tests](https://github.com/kozlovakatia8888-web/kurs/actions/workflows/tests.yml/badge.svg)](https://github.com/kozlovakatia8888-web/kurs/actions/workflows/tests.yml)
+[![Tests](https://github.com/kozlovakatia8888-web/kurs/actions/workflows/test.yml/badge.svg)](https://github.com/kozlovakatia8888-web/kurs/actions/workflows/tests.yml)
 [![codecov](https://codecov.io/gh/kozlovakatia8888-web/kurs/branch/main/graph/badge.svg)](https://codecov.io/gh/kozlovakatia8888-web/kurs)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
